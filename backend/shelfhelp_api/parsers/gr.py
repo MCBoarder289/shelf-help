@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import os
 import random
@@ -7,15 +8,21 @@ import urllib.parse
 import orjson
 import requests
 from bs4 import BeautifulSoup
+from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from shelfhelp_api.models import HEADERS, USER_AGENTS, Book, BookDict
 
 logging.basicConfig(format="%(asctime)s %(message)s", level=logging.INFO)
 
-# NOTE: Goodreads now requires an authenticated session to view shelf pages (both the HTML
-# list view and the old list_rss feed return a "Sign in" response otherwise). As a stopgap
-# until this is refactored further, set the GOODREADS_COOKIE env var to a valid "Cookie" header
+# NOTE: Goodreads now requires an authenticated session to view shelf pages, AND puts the shelf
+# endpoint (/review/list/...) behind an AWS WAF JS challenge that plain HTTP clients (e.g.
+# `requests`) can never solve (it returns an empty HTTP 202 instead of the real page). We use a
+# real headless browser (Playwright/Chromium) so the challenge JS actually executes, then inject
+# the GOODREADS_COOKIE env var (a valid "Cookie" header copied from a logged-in browser session)
+# so the resulting page is the authenticated shelf rather than a sign-in redirect.
 GOODREADS_COOKIE = os.environ.get("GOODREADS_COOKIE", "")
+PLAYWRIGHT_NAV_TIMEOUT_MS = 30000
 
 PER_PAGE_MAX = 100
 TOTAL_BOOKS_MAX = 800
@@ -49,35 +56,72 @@ def build_shelf_page_url(shelf_url: str, page: int) -> str:
     return urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(flattened_params)))
 
 
-def fetch_shelf_page(url: str) -> BeautifulSoup:
-    headers = {"user-agent": random.choice(USER_AGENTS)}
-    if GOODREADS_COOKIE:
-        headers["cookie"] = GOODREADS_COOKIE
+def parse_cookie_header(cookie_header: str) -> list[dict]:
+    """Convert a raw "Cookie" header string (as copied from browser devtools) into the list of
+    cookie dicts Playwright's BrowserContext.add_cookies expects."""
+    cookies = []
+    for part in cookie_header.split(";"):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, _, value = part.partition("=")
+        cookies.append({"name": name.strip(), "value": value.strip(), "domain": ".goodreads.com", "path": "/"})
+    return cookies
 
+
+@contextlib.contextmanager
+def goodreads_browser_page():
+    """Launch a headless Chromium browser so Goodreads' AWS WAF JS challenge on /review/list/...
+    (which returns an empty HTTP 202 to plain HTTP clients like `requests`) actually gets solved,
+    then yield a single authenticated Page reused across every shelf page in this shelf fetch."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        try:
+            context = browser.new_context(user_agent=random.choice(USER_AGENTS))
+            if GOODREADS_COOKIE:
+                context.add_cookies(parse_cookie_header(GOODREADS_COOKIE))
+            yield context.new_page()
+        finally:
+            browser.close()
+
+
+def fetch_shelf_page(page: Page, url: str) -> BeautifulSoup:
     logging.info(f"Fetching Shelf Page: {url}")
-    response = requests.get(url, headers=headers, timeout=15)
-    response.raise_for_status()
-    soup = BeautifulSoup(response.text, "html.parser")
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=PLAYWRIGHT_NAV_TIMEOUT_MS)
+        # The initial response here is an AWS WAF JS challenge page; Chromium executes it and
+        # then reloads automatically, landing on either the shelf table or (if the cookie is
+        # missing/expired) a sign-in redirect. Wait for whichever shows up first instead of a
+        # fixed/"networkidle" timeout, since background analytics calls keep the page from ever
+        # going fully idle.
+        # Use state="attached" rather than the default "visible": the last (possibly empty) shelf
+        # page can render an empty <tbody id="booksBody"> with no rows, which has no bounding box
+        # and is therefore never considered "visible".
+        page.wait_for_selector("#booksBody", state="attached", timeout=PLAYWRIGHT_NAV_TIMEOUT_MS)
+    except PlaywrightTimeoutError as e:
+        if (page.title() or "").strip().lower() == "sign in":
+            raise RuntimeError(
+                "Goodreads returned a sign-in page instead of the shelf. Set a valid GOODREADS_COOKIE"
+            ) from e
+        raise RuntimeError(f"Timed out loading Goodreads shelf page: {url}") from e
 
-    if soup.title and soup.title.get_text(strip=True).lower() == "sign in":
-        raise RuntimeError("Goodreads returned a sign-in page instead of the shelf. Set a valid GOODREADS_COOKIE")
-
-    return soup
+    return BeautifulSoup(page.content(), "html.parser")
 
 
 def retrieve_books_from_shelf_pages(shelf_url: str, max_items: int = TOTAL_BOOKS_MAX) -> BookDict:
-    page = 1
+    page_num = 1
     not_complete = True
     book_data_list: list[Book] = []
-    while not_complete:
-        soup = fetch_shelf_page(build_shelf_page_url(shelf_url, page))
-        books_body = soup.select_one("#booksBody")
-        results = books_body.select("tr") if books_body else []
-        if len(results) == 0 or len(results) + len(book_data_list) >= max_items:
-            not_complete = False
-        else:
-            book_data_list.extend(list(map(convert_row_to_book, results)))
-            page += 1
+    with goodreads_browser_page() as browser_page:
+        while not_complete:
+            soup = fetch_shelf_page(browser_page, build_shelf_page_url(shelf_url, page_num))
+            books_body = soup.select_one("#booksBody")
+            results = books_body.select("tr") if books_body else []
+            if len(results) == 0 or len(results) + len(book_data_list) >= max_items:
+                not_complete = False
+            else:
+                book_data_list.extend(list(map(convert_row_to_book, results)))
+                page_num += 1
     return BookDict(books={f"{book.searchable_title} - {book.author}": book for book in book_data_list})
 
 
