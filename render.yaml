@@ -22,7 +22,7 @@ services:
 
   - type: web
     name: shelfhelp-api
-    runtime: docker
+    runtime: python
     repo: https://github.com/MCBoarder289/shelf-help
     branch: main
     plan: free
@@ -30,6 +30,8 @@ services:
     - key: PYTHON_VERSION
       value: 3.12.3
     region: ohio
+    buildCommand: uv sync --frozen && uv run playwright install --with-deps chromium
+    startCommand: uv run gunicorn --config shelfhelp_api/geventlet-config.py --workers=1 --worker-class=gevent shelfhelp_api.app:app -t 60 --keep-alive 60
     rootDir: backend
     pullRequestPreviewsEnabled: true
 
