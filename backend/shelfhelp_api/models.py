@@ -8,6 +8,11 @@ HEADERS = {
     "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36}"  # noqa: E501
 }
 
+BORROWABLE_GET_HEADERS = {
+    "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",  # noqa: E501
+    "Referer": "https://borrowable.app/",
+}
+
 USER_AGENTS = [
     # Chrome 150 - Windows
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
@@ -29,9 +34,9 @@ class Book(BaseModel):
 
     title: str
     author: str
-    isbn: str
-    avg_rating: float
-    date_added: str
+    isbn: str | None
+    avg_rating: float | None
+    date_added: str | None
     link: str
     searchable_title: str
     image_link: str
