@@ -10,7 +10,7 @@ from flask_caching import Cache
 from pydantic import ValidationError
 
 from shelfhelp_api.models import Book, BookDict, BookList, GetBooksRequest, LibraryStatusRequest, LibraryStatusResponse
-from shelfhelp_api.parsers.gr import retrieve_goodreads_shelf_data
+from shelfhelp_api.parsers.borrowable import retrieve_goodreads_shelf_data
 from shelfhelp_api.parsers.libby import search_libby
 from shelfhelp_api.parsers.library import parser_factory
 
