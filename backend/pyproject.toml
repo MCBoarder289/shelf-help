@@ -12,7 +12,6 @@ dependencies = [
     "gevent==24.2.1",
     "gunicorn==22.0.0",
     "orjson==3.10.3",
-    "playwright>=1.66.0",
     "pydantic==2.7.1",
     "python-dotenv==1.0.1",
     "requests==2.31.0",
